@@ -18,7 +18,7 @@ Device 0:
 Code de `sequence.c` qui initialise des tableaux aléatoires :
 
 ```c
-include <stdio.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include <sys/time.h>
@@ -432,3 +432,211 @@ for size in unique_sizes:
 
 print("Terminé. Vérifiez le dossier 'charts'.")
 ```
+
+# Somme de matrices 
+
+On utilise le code suivant pour la somme de matrices :
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <sys/time.h>
+
+/**
+ * Utility to calculate elapsed time in seconds
+ */
+double get_elapsed_time(struct timeval start, struct timeval end) {
+    return (double)(end.tv_sec - start.tv_sec) + 
+           (double)(end.tv_usec - start.tv_usec) / 1000000.0;
+}
+
+/**
+ * Initializes a flattened matrix (N x N) with random integers
+ */
+void initialize_matrix(int *arr, int rows, int cols) {
+    long total_size = (long)rows * cols;
+    for (long i = 0; i < total_size; i++) {
+        arr[i] = rand() % 100;
+    }
+}
+
+/**
+ * Performs sequential matrix addition
+ * Note: Since memory is contiguous, we can iterate from 0 to N*N
+ */
+void add_matrices(int *a, int *b, int *result, int rows, int cols) {
+    long total_size = (long)rows * cols;
+    for (long i = 0; i < total_size; i++) {
+        result[i] = a[i] + b[i];
+    }
+}
+
+int main(int argc, char *argv[]) {
+    // L'argument est maintenant la dimension N de la matrice (N x N)
+    if (argc < 2) {
+        printf("Usage: %s <matrix_dimension>\n", argv[0]);
+        return 1;
+    }
+
+    int n = atoi(argv[1]); // N représente les lignes ET les colonnes
+    if (n <= 0) {
+        printf("Invalid matrix dimension.\n");
+        return 1;
+    }
+
+    // Calcul de la taille totale pour l'allocation
+    long total_elements = (long)n * n; 
+    size_t bytes = total_elements * sizeof(int);
+
+    struct timeval start, end;
+    srand(time(NULL));
+
+    printf("Benchmarking Matrix Addition for size %dx%d (%ld elements)\n", n, n, total_elements);
+
+    // Allocation (Flattened 1D array representing 2D Matrix)
+    int *matrix_a = (int *)malloc(bytes);
+    int *matrix_b = (int *)malloc(bytes);
+    int *matrix_res = (int *)malloc(bytes);
+
+    if (!matrix_a || !matrix_b || !matrix_res) {
+        printf("Allocation failed. Try a smaller size.\n");
+        return 1;
+    }
+
+    // --- Measure Initialization ---
+    gettimeofday(&start, NULL);
+    initialize_matrix(matrix_a, n, n);
+    initialize_matrix(matrix_b, n, n);
+    gettimeofday(&end, NULL);
+    // Le format d'affichage reste identique pour ne pas casser vos scripts de parsing
+    printf("Initialization time: %f seconds\n", get_elapsed_time(start, end));
+
+    // --- Measure Addition ---
+    gettimeofday(&start, NULL);
+    add_matrices(matrix_a, matrix_b, matrix_res, n, n);
+    gettimeofday(&end, NULL);
+    // Le format d'affichage reste identique
+    printf("Addition time:       %f seconds\n", get_elapsed_time(start, end));
+
+    // Cleanup
+    free(matrix_a);
+    free(matrix_b);
+    free(matrix_res);
+
+    return 0;
+}
+```
+
+On a ensuite écrit la version `cuda` de la somme de matrices :
+
+```cu
+#include <stdio.h>
+#include <stdlib.h>
+#include <cuda_runtime.h>
+#include <sys/time.h>
+
+/**
+ * Kernel CUDA : Addition de matrices (Flattened 1D)
+ * Utilise une "Grid-Stride Loop" pour gérer n'importe quelle taille de matrice
+ * indépendamment du nombre de blocs/threads lancés.
+ */
+__global__ void add_matrices_cuda(int *a, int *b, int *res, long total_elements) {
+    long index = blockIdx.x * blockDim.x + threadIdx.x;
+    long stride = blockDim.x * gridDim.x;
+
+    for (long i = index; i < total_elements; i += stride) {
+        res[i] = a[i] + b[i];
+    }
+}
+
+/**
+ * Utility to calculate elapsed time in seconds
+ */
+double get_elapsed_time(struct timeval start, struct timeval end) {
+    return (double)(end.tv_sec - start.tv_sec) + 
+           (double)(end.tv_usec - start.tv_usec) / 1000000.0;
+}
+
+/**
+ * Initializes array with random integers
+ */
+void initialize_matrix(int *arr, long total_elements) {
+    for (long i = 0; i < total_elements; i++) {
+        arr[i] = rand() % 100;
+    }
+}
+
+int main(int argc, char *argv[]) {
+    if (argc < 4) {
+        printf("Usage: %s <matrix_dimension> <grid_size> <block_size>\n", argv[0]);
+        return 1;
+    }
+
+    int n = atoi(argv[1]); // Dimension N (pour une matrice NxN)
+    int grid_size = atoi(argv[2]);
+    int block_size = atoi(argv[3]);
+
+    if (n <= 0 || grid_size <= 0 || block_size <= 0) {
+        printf("Invalid arguments.\n");
+        return 1;
+    }
+
+    long total_elements = (long)n * n;
+    size_t bytes = total_elements * sizeof(int);
+
+    printf("CUDA Matrix Addition: %dx%d (%ld elements) | Grid: %d, Block: %d\n", 
+           n, n, total_elements, grid_size, block_size);
+
+    // --- Host Memory Allocation ---
+    int *h_a = (int *)malloc(bytes);
+    int *h_b = (int *)malloc(bytes);
+    int *h_res = (int *)malloc(bytes);
+
+    // Initialize host arrays
+    srand(time(NULL));
+    initialize_matrix(h_a, total_elements);
+    initialize_matrix(h_b, total_elements);
+
+    // --- Device Memory Allocation ---
+    int *d_a, *d_b, *d_res;
+    cudaMalloc(&d_a, bytes);
+    cudaMalloc(&d_b, bytes);
+    cudaMalloc(&d_res, bytes);
+
+    // --- START TIMING (Transfer + Compute + Transfer) ---
+    // Note: Pour une mesure précise du GPU seul, on utilise nvprof/nsys,
+    // mais ici on garde le gettimeofday pour voir le temps total "wall clock".
+    struct timeval start, end;
+    gettimeofday(&start, NULL);
+
+    // 1. Copy Host to Device
+    cudaMemcpy(d_a, h_a, bytes, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_b, h_b, bytes, cudaMemcpyHostToDevice);
+
+    // 2. Launch Kernel
+    add_matrices_cuda<<<grid_size, block_size>>>(d_a, d_b, d_res, total_elements);
+    cudaDeviceSynchronize(); // Attendre la fin du calcul
+
+    // 3. Copy Device to Host
+    cudaMemcpy(h_res, d_res, bytes, cudaMemcpyDeviceToHost);
+
+    gettimeofday(&end, NULL);
+    printf("Total Execution Time (H2D + Kernel + D2H): %f seconds\n", get_elapsed_time(start, end));
+
+    // --- Verification (Optional - check first element) ---
+    printf("Check: %d + %d = %d\n", h_a[0], h_b[0], h_res[0]);
+
+    // Cleanup
+    cudaFree(d_a);
+    cudaFree(d_b);
+    cudaFree(d_res);
+    free(h_a);
+    free(h_b);
+    free(h_res);
+
+    return 0;
+}
+```
+
+Les données sont affichées dans `charts_matrix_parallel`

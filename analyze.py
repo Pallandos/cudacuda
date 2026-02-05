@@ -70,7 +70,7 @@ for f in csv_files:
         gpu_activities = df[df['Type'] == 'GPU activities'].copy()
         
         # Extraction
-        kernel_row = gpu_activities[gpu_activities['Name'].str.contains("add_arrays", na=False)]
+        kernel_row = gpu_activities[gpu_activities['Name'].str.contains("add_matrices_cuda", na=False)]
         kernel_time = kernel_row['Avg'].values[0] if not kernel_row.empty else 0
         
         htod_row = gpu_activities[gpu_activities['Name'].str.contains("HtoD", na=False)]
